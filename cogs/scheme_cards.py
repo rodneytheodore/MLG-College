@@ -898,6 +898,194 @@ class EditSchemeCardView(discord.ui.View):
         await _on_scheme_view_error(interaction, "EditSchemeCardView", error, "/edit_scheme_card")
 
 
+# ---------- /edit_install: change one part of an existing install ----------
+# Same short-lived ephemeral approach as /edit_scheme_card above.
+
+def _install_sections(side: str) -> list:
+    """(label, key, kind, options, min, max) for each editable install section.
+    kind is "text" (one entry per line in a popup) or "pick" (dropdown)."""
+    if side == "offense":
+        return [
+            ("Base Formations", "formations", "text", None, 8, 15),
+            ("Run Concepts", "run_concepts", "pick", CORE_RUN_CONCEPTS, 1, CORE_RUN_MAX_SELECT),
+            ("Quick Pass", "quick_pass", "pick", PASS_QUICK_GAME, PASS_QUICK_MIN, PASS_QUICK_MAX),
+            ("Intermediate Pass", "intermediate_pass", "pick", PASS_INTERMEDIATE, PASS_INTERMEDIATE_MIN, PASS_INTERMEDIATE_MAX),
+            ("Deep Pass", "deep_pass", "pick", PASS_DEEP, PASS_DEEP_MIN, PASS_DEEP_MAX),
+        ]
+    from cogs.install_defense import (
+        BASE_COVERAGES, BASE_COVERAGES_MAX_SELECT, PRESSURE_TYPES, PRESSURE_TYPES_MAX_SELECT,
+    )
+    return [
+        ("Base Formations", "formations", "text", None, 1, 5),
+        ("Sub Packages", "sub_packages", "text", None, 1, 8),
+        ("Base Coverages", "coverages", "pick", BASE_COVERAGES, 1, BASE_COVERAGES_MAX_SELECT),
+        ("Pressure Packages", "pressures", "pick", PRESSURE_TYPES, 1, PRESSURE_TYPES_MAX_SELECT),
+    ]
+
+
+def _load_installs(side: str) -> dict:
+    if side == "offense":
+        from cogs.install_offense import load_offense_installs
+        return load_offense_installs()
+    from cogs.install_defense import load_defense_installs
+    return load_defense_installs()
+
+
+def _apply_install_edit(abbr: str, side: str, key: str, value: list, keep_date: bool = False) -> bool:
+    installs = _load_installs(side)
+    install = installs.get(abbr)
+    if not install:
+        return False
+    install[key] = value
+    if not keep_date:
+        install["last_updated"] = datetime.now(timezone.utc).strftime("%B %d, %Y")
+    installs[abbr] = install
+    if side == "offense":
+        from cogs.install_offense import save_offense_installs
+        save_offense_installs(installs)
+    else:
+        from cogs.install_defense import save_defense_installs
+        save_defense_installs(installs)
+    return True
+
+
+async def _after_install_edit(interaction: discord.Interaction):
+    from cogs.scheduling import refresh_dashboard
+    await refresh_dashboard(interaction.client)
+
+
+def _numbered(items: list) -> str:
+    return "\n".join(f"`{i + 1:02d}` {v}" for i, v in enumerate(items))
+
+
+class EditInstallPickView(discord.ui.View):
+    """Dropdown step for the concept/coverage/pressure sections."""
+
+    def __init__(self, user_id: int, abbr: str, side: str, spec: tuple, current: list, keep_date: bool):
+        super().__init__(timeout=300)
+        self.user_id = user_id
+        self.abbr = abbr
+        self.side = side
+        self.keep_date = keep_date
+        self.label, self.key, _, options, lo, hi = spec
+        current_set = set(current or [])
+        self.select = discord.ui.Select(
+            placeholder=f"Pick {lo}-{hi}" if lo != hi else f"Pick {lo}",
+            min_values=lo,
+            max_values=hi,
+            options=[
+                discord.SelectOption(label=lbl[:100], value=val[:100], default=val in current_set)
+                for lbl, val in options
+            ],
+        )
+        self.select.callback = self._on_select
+        self.add_item(self.select)
+
+    async def _on_select(self, interaction: discord.Interaction):
+        if not await _guard_edit_user(interaction, self.user_id):
+            return
+        values = list(self.select.values)
+        if not _apply_install_edit(self.abbr, self.side, self.key, values, self.keep_date):
+            await interaction.response.edit_message(content="That install no longer exists.", view=None)
+            return
+        team_name = load_teams().get(self.abbr, {}).get("name", self.abbr)
+        await interaction.response.edit_message(
+            content=f"\u2705 Updated **{team_name}**'s {self.side} **{self.label.lower()}**:\n{_numbered(values)}",
+            view=None,
+        )
+        await _after_install_edit(interaction)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
+        await _on_scheme_view_error(interaction, "EditInstallPickView", error, "/edit_install")
+
+
+class EditInstallTextModal(discord.ui.Modal):
+    """Formations / sub packages: one entry per line, pre-filled."""
+
+    def __init__(self, abbr: str, side: str, spec: tuple, current: list, keep_date: bool):
+        self.label_name, self.key, _, _, self.lo, self.hi = spec
+        super().__init__(title=f"Edit {self.label_name}"[:45])
+        self.abbr = abbr
+        self.side = side
+        self.keep_date = keep_date
+        self.text = discord.ui.TextInput(
+            label=f"{self.label_name} (one per line, {self.lo}-{self.hi})"[:45],
+            style=discord.TextStyle.paragraph,
+            required=True,
+            max_length=1000,
+            default="\n".join(current or [])[:1000] or None,
+        )
+        self.add_item(self.text)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        items = [line.strip() for line in str(self.text).splitlines() if line.strip()]
+        if not (self.lo <= len(items) <= self.hi):
+            await interaction.response.send_message(
+                f"{self.label_name} needs {self.lo}-{self.hi} entries, you sent {len(items)}. "
+                f"Run `/edit_install` again to retry.",
+                ephemeral=True,
+            )
+            return
+        too_long = [i for i in items if len(i) > 60]
+        if too_long:
+            await interaction.response.send_message(
+                f"Each entry can be at most 60 characters. Too long: `{too_long[0][:40]}...`. "
+                f"Run `/edit_install` again to retry.",
+                ephemeral=True,
+            )
+            return
+        if not _apply_install_edit(self.abbr, self.side, self.key, items, self.keep_date):
+            await interaction.response.send_message("That install no longer exists.", ephemeral=True)
+            return
+        team_name = load_teams().get(self.abbr, {}).get("name", self.abbr)
+        await interaction.response.send_message(
+            f"\u2705 Updated **{team_name}**'s {self.side} **{self.label_name.lower()}**:\n{_numbered(items)}",
+            ephemeral=True,
+        )
+        await _after_install_edit(interaction)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        await _on_scheme_view_error(interaction, "EditInstallTextModal", error, "/edit_install")
+
+
+class EditInstallView(discord.ui.View):
+    """First step: pick which section of the install to change."""
+
+    def __init__(self, user_id: int, abbr: str, side: str, keep_date: bool):
+        super().__init__(timeout=300)
+        self.user_id = user_id
+        self.abbr = abbr
+        self.side = side
+        self.keep_date = keep_date
+        self.sections = {spec[1]: spec for spec in _install_sections(side)}
+        self.select = discord.ui.Select(
+            placeholder="What do you want to change?",
+            options=[discord.SelectOption(label=spec[0], value=spec[1]) for spec in self.sections.values()],
+        )
+        self.select.callback = self._on_pick
+        self.add_item(self.select)
+
+    async def _on_pick(self, interaction: discord.Interaction):
+        if not await _guard_edit_user(interaction, self.user_id):
+            return
+        spec = self.sections[self.select.values[0]]
+        install = _load_installs(self.side).get(self.abbr)
+        if not install:
+            await interaction.response.edit_message(content="That install no longer exists.", view=None)
+            return
+        current = install.get(spec[1]) or []
+        if spec[2] == "text":
+            await interaction.response.send_modal(
+                EditInstallTextModal(self.abbr, self.side, spec, current, self.keep_date)
+            )
+            return
+        view = EditInstallPickView(self.user_id, self.abbr, self.side, spec, current, self.keep_date)
+        await interaction.response.edit_message(content=f"Pick the new **{spec[0].lower()}**:", view=view)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
+        await _on_scheme_view_error(interaction, "EditInstallView", error, "/edit_install")
+
+
 class SchemeCards(commands.Cog):
     """Offense/defense scheme cards per team, set by the team's owner."""
 
@@ -1107,6 +1295,45 @@ class SchemeCards(commands.Cog):
 
     @edit_scheme_card.autocomplete("team")
     async def edit_scheme_card_team_autocomplete(self, interaction: discord.Interaction, current: str):
+        return await self.team_autocomplete(interaction, current)
+
+    @app_commands.command(name="edit_install", description="Change part of an existing install without redoing it")
+    @app_commands.describe(
+        side="Offense or defense install",
+        team="Team to edit (admin only, leave blank for your own)",
+        keep_date="True to leave the Last updated date unchanged",
+    )
+    @app_commands.choices(side=[
+        app_commands.Choice(name="Offense", value="offense"),
+        app_commands.Choice(name="Defense", value="defense"),
+    ])
+    async def edit_install(self, interaction: discord.Interaction, side: app_commands.Choice[str], team: str = None, keep_date: bool = False):
+        if team:
+            if not is_admin(interaction):
+                await send_ephemeral(interaction, "Only admins can edit another team's install.")
+                return
+            abbr, error = resolve_team(team, self.teams)
+        else:
+            abbr, error = self.resolve_owned_team(interaction, load_roster())
+        if error:
+            await send_ephemeral(interaction, error)
+            return
+
+        if not _load_installs(side.value).get(abbr):
+            await send_ephemeral(
+                interaction,
+                f"**{self.teams[abbr]['name']}** doesn't have a {side.value} install yet. "
+                f"Use `/install_{side.value}` to create one first.",
+            )
+            return
+
+        view = EditInstallView(interaction.user.id, abbr, side.value, keep_date)
+        await interaction.response.send_message(
+            f"Editing **{self.teams[abbr]['name']}**'s {side.value} install.", view=view, ephemeral=True,
+        )
+
+    @edit_install.autocomplete("team")
+    async def edit_install_team_autocomplete(self, interaction: discord.Interaction, current: str):
         return await self.team_autocomplete(interaction, current)
 
     @app_commands.command(name="clear_scheme_card", description="Clear a team's scheme card (admin only)")
