@@ -727,6 +727,177 @@ class DefenseDetailsModal(discord.ui.Modal, title="Defense Details (Part 1 of 2)
 
 
 
+# ---------- /edit_scheme_card: change one part of an existing card ----------
+# Short-lived (5 min) ephemeral views, not persistent: an edit is a single
+# pick, so if the bot restarts mid-edit the user just runs the command again.
+
+EDIT_FIELDS = {
+    "offense": [
+        ("Scheme", "scheme", OFFENSE_SCHEME_OPTIONS),
+        ("Tempo", "tempo", OFFENSE_TEMPO_OPTIONS),
+        ("Run/Pass Tendency", "run_pass", RUN_PASS_OPTIONS),
+        ("Playbook Type", "playbook_type", PLAYBOOK_TYPE_OPTIONS),
+        ("Personnel Groupings", "personnel", PERSONNEL_GROUPINGS),
+        ("Coaching Tree / Base Playbook / Summary / Stream Link", "details", None),
+    ],
+    "defense": [
+        ("Scheme", "scheme", DEFENSE_SCHEME_OPTIONS),
+        ("Coverage Shell", "coverage_shell", COVERAGE_SHELL_OPTIONS),
+        ("Coverage Type", "coverage_type", COVERAGE_TYPE_OPTIONS),
+        ("Coaching Tree / Summary", "details", None),
+    ],
+}
+
+
+async def _guard_edit_user(interaction: discord.Interaction, user_id: int) -> bool:
+    if interaction.user.id != user_id:
+        await interaction.response.send_message(
+            "That edit menu belongs to someone else. Run `/edit_scheme_card` yourself.",
+            ephemeral=True,
+        )
+        return False
+    return True
+
+
+def _apply_scheme_edit(abbr: str, side: str, updates: dict, keep_date: bool = False) -> bool:
+    """Merges `updates` into the saved card. Returns False if the card is gone."""
+    cards = load_scheme_cards()
+    card = cards.get(abbr)
+    if not card or not card.get(side):
+        return False
+    card[side].update(updates)
+    if not keep_date:
+        card["last_updated"] = datetime.now(timezone.utc).strftime("%B %d, %Y")
+    cards[abbr] = card
+    save_scheme_cards(cards)
+    return True
+
+
+async def _refresh_after_scheme_edit(bot: commands.Bot):
+    cog = bot.get_cog("SchemeCards")
+    if cog is not None:
+        await cog.refresh_scheme_cards_channel()
+    from cogs.scheduling import refresh_dashboard
+    await refresh_dashboard(bot)
+
+
+class EditSchemeChoiceView(discord.ui.View):
+    """Second step: pick the new value for a dropdown-style field."""
+
+    def __init__(self, user_id: int, abbr: str, side: str, field_key: str, label: str, choices: list, current, keep_date: bool = False):
+        super().__init__(timeout=300)
+        self.keep_date = keep_date
+        self.user_id = user_id
+        self.abbr = abbr
+        self.side = side
+        self.field_key = field_key
+        self.label = label
+        multi = field_key == "personnel"
+        current_set = {c.strip() for c in str(current or "").split(",")} if multi else {current}
+        self.select = discord.ui.Select(
+            placeholder=f"New {label.lower()}..." if not multi else f"Pick 1-{PERSONNEL_MAX_SELECT} personnel groupings...",
+            min_values=1,
+            max_values=PERSONNEL_MAX_SELECT if multi else 1,
+            options=[
+                discord.SelectOption(label=lbl[:100], value=val[:100], default=val in current_set)
+                for lbl, val in choices
+            ],
+        )
+        self.select.callback = self._on_select
+        self.add_item(self.select)
+
+    async def _on_select(self, interaction: discord.Interaction):
+        if not await _guard_edit_user(interaction, self.user_id):
+            return
+        values = self.select.values
+        new_value = ", ".join(values) if self.field_key == "personnel" else values[0]
+        if not _apply_scheme_edit(self.abbr, self.side, {self.field_key: new_value}, self.keep_date):
+            await interaction.response.edit_message(content="That scheme card no longer exists.", view=None)
+            return
+        team_name = load_teams().get(self.abbr, {}).get("name", self.abbr)
+        await interaction.response.edit_message(
+            content=f"\u2705 Updated **{team_name}**'s {self.side} **{self.label.lower()}** to `{new_value}`.",
+            view=None,
+        )
+        await _refresh_after_scheme_edit(interaction.client)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
+        await _on_scheme_view_error(interaction, "EditSchemeChoiceView", error, "/edit_scheme_card")
+
+
+class EditSchemeDetailsModal(discord.ui.Modal, title="Edit Scheme Details"):
+    """Text fields, pre-filled with what's saved now."""
+
+    def __init__(self, abbr: str, side: str, current: dict, keep_date: bool = False):
+        super().__init__()
+        self.keep_date = keep_date
+        self.abbr = abbr
+        self.side = side
+        self.inputs = {}
+        specs = [("coaching_tree", "Coaching Tree (1 or 2 coaches)", 100, discord.TextStyle.short)]
+        if side == "offense":
+            specs.append(("base_playbook", "Base Playbook (e.g. Air Raid)", 60, discord.TextStyle.short))
+        specs.append(("summary", "Summary", 1000, discord.TextStyle.paragraph))
+        if side == "offense":
+            specs.append(("film", "Stream Link (Twitch, YouTube, etc.)", 300, discord.TextStyle.short))
+        for key, label, max_len, style in specs:
+            item = discord.ui.TextInput(
+                label=label, style=style, required=True, max_length=max_len,
+                default=(current.get(key) or "")[:max_len] or None,
+            )
+            self.inputs[key] = item
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        updates = {key: str(item) for key, item in self.inputs.items()}
+        if not _apply_scheme_edit(self.abbr, self.side, updates, self.keep_date):
+            await interaction.response.send_message("That scheme card no longer exists.", ephemeral=True)
+            return
+        team_name = load_teams().get(self.abbr, {}).get("name", self.abbr)
+        await interaction.response.send_message(
+            f"\u2705 Updated **{team_name}**'s {self.side} details.", ephemeral=True,
+        )
+        await _refresh_after_scheme_edit(interaction.client)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        await _on_scheme_view_error(interaction, "EditSchemeDetailsModal", error, "/edit_scheme_card")
+
+
+class EditSchemeCardView(discord.ui.View):
+    """First step: pick which part of the card to change."""
+
+    def __init__(self, user_id: int, abbr: str, side: str, keep_date: bool = False):
+        super().__init__(timeout=300)
+        self.keep_date = keep_date
+        self.user_id = user_id
+        self.abbr = abbr
+        self.side = side
+        self.select = discord.ui.Select(
+            placeholder="What do you want to change?",
+            options=[discord.SelectOption(label=label[:100], value=key) for label, key, _ in EDIT_FIELDS[side]],
+        )
+        self.select.callback = self._on_pick
+        self.add_item(self.select)
+
+    async def _on_pick(self, interaction: discord.Interaction):
+        if not await _guard_edit_user(interaction, self.user_id):
+            return
+        key = self.select.values[0]
+        label, _, choices = next(f for f in EDIT_FIELDS[self.side] if f[1] == key)
+        section = (load_scheme_cards().get(self.abbr) or {}).get(self.side)
+        if not section:
+            await interaction.response.edit_message(content="That scheme card no longer exists.", view=None)
+            return
+        if key == "details":
+            await interaction.response.send_modal(EditSchemeDetailsModal(self.abbr, self.side, section, self.keep_date))
+            return
+        view = EditSchemeChoiceView(self.user_id, self.abbr, self.side, key, label, choices, section.get(key), self.keep_date)
+        await interaction.response.edit_message(content=f"Pick the new **{label.lower()}**:", view=view)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
+        await _on_scheme_view_error(interaction, "EditSchemeCardView", error, "/edit_scheme_card")
+
+
 class SchemeCards(commands.Cog):
     """Offense/defense scheme cards per team, set by the team's owner."""
 
@@ -901,6 +1072,42 @@ class SchemeCards(commands.Cog):
             return
 
         await interaction.response.send_modal(DefenseDetailsModal(cog=self, abbr=abbr))
+
+    @app_commands.command(name="edit_scheme_card", description="Change part of an existing scheme card without redoing it")
+    @app_commands.describe(side="Offense or defense", team="Team to edit (admin only, leave blank for your own)", keep_date="True to leave the Last updated date unchanged")
+    @app_commands.choices(side=[
+        app_commands.Choice(name="Offense", value="offense"),
+        app_commands.Choice(name="Defense", value="defense"),
+    ])
+    async def edit_scheme_card(self, interaction: discord.Interaction, side: app_commands.Choice[str], team: str = None, keep_date: bool = False):
+        if team:
+            if not is_admin(interaction):
+                await send_ephemeral(interaction, "Only admins can edit another team's scheme card.")
+                return
+            abbr, error = resolve_team(team, self.teams)
+        else:
+            abbr, error = self.resolve_owned_team(interaction, load_roster())
+        if error:
+            await send_ephemeral(interaction, error)
+            return
+
+        card = load_scheme_cards().get(abbr)
+        if not card or not card.get(side.value):
+            await send_ephemeral(
+                interaction,
+                f"**{self.teams[abbr]['name']}** doesn't have a {side.value} scheme card yet. "
+                f"Use `/set_{side.value}_scheme` to create one first.",
+            )
+            return
+
+        view = EditSchemeCardView(interaction.user.id, abbr, side.value, keep_date)
+        await interaction.response.send_message(
+            f"Editing **{self.teams[abbr]['name']}**'s {side.value} card.", view=view, ephemeral=True,
+        )
+
+    @edit_scheme_card.autocomplete("team")
+    async def edit_scheme_card_team_autocomplete(self, interaction: discord.Interaction, current: str):
+        return await self.team_autocomplete(interaction, current)
 
     @app_commands.command(name="clear_scheme_card", description="Clear a team's scheme card (admin only)")
     @app_commands.describe(team="Team to clear", side="Which scheme(s) to clear")
