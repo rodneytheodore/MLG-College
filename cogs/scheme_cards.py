@@ -759,15 +759,14 @@ async def _guard_edit_user(interaction: discord.Interaction, user_id: int) -> bo
     return True
 
 
-def _apply_scheme_edit(abbr: str, side: str, updates: dict, keep_date: bool = False) -> bool:
+def _apply_scheme_edit(abbr: str, side: str, updates: dict) -> bool:
     """Merges `updates` into the saved card. Returns False if the card is gone."""
     cards = load_scheme_cards()
     card = cards.get(abbr)
     if not card or not card.get(side):
         return False
     card[side].update(updates)
-    if not keep_date:
-        card["last_updated"] = datetime.now(timezone.utc).strftime("%B %d, %Y")
+    card["last_updated"] = datetime.now(timezone.utc).strftime("%B %d, %Y")
     cards[abbr] = card
     save_scheme_cards(cards)
     return True
@@ -784,9 +783,8 @@ async def _refresh_after_scheme_edit(bot: commands.Bot):
 class EditSchemeChoiceView(discord.ui.View):
     """Second step: pick the new value for a dropdown-style field."""
 
-    def __init__(self, user_id: int, abbr: str, side: str, field_key: str, label: str, choices: list, current, keep_date: bool = False):
+    def __init__(self, user_id: int, abbr: str, side: str, field_key: str, label: str, choices: list, current):
         super().__init__(timeout=300)
-        self.keep_date = keep_date
         self.user_id = user_id
         self.abbr = abbr
         self.side = side
@@ -811,7 +809,7 @@ class EditSchemeChoiceView(discord.ui.View):
             return
         values = self.select.values
         new_value = ", ".join(values) if self.field_key == "personnel" else values[0]
-        if not _apply_scheme_edit(self.abbr, self.side, {self.field_key: new_value}, self.keep_date):
+        if not _apply_scheme_edit(self.abbr, self.side, {self.field_key: new_value}):
             await interaction.response.edit_message(content="That scheme card no longer exists.", view=None)
             return
         team_name = load_teams().get(self.abbr, {}).get("name", self.abbr)
@@ -828,9 +826,8 @@ class EditSchemeChoiceView(discord.ui.View):
 class EditSchemeDetailsModal(discord.ui.Modal, title="Edit Scheme Details"):
     """Text fields, pre-filled with what's saved now."""
 
-    def __init__(self, abbr: str, side: str, current: dict, keep_date: bool = False):
+    def __init__(self, abbr: str, side: str, current: dict):
         super().__init__()
-        self.keep_date = keep_date
         self.abbr = abbr
         self.side = side
         self.inputs = {}
@@ -850,7 +847,7 @@ class EditSchemeDetailsModal(discord.ui.Modal, title="Edit Scheme Details"):
 
     async def on_submit(self, interaction: discord.Interaction):
         updates = {key: str(item) for key, item in self.inputs.items()}
-        if not _apply_scheme_edit(self.abbr, self.side, updates, self.keep_date):
+        if not _apply_scheme_edit(self.abbr, self.side, updates):
             await interaction.response.send_message("That scheme card no longer exists.", ephemeral=True)
             return
         team_name = load_teams().get(self.abbr, {}).get("name", self.abbr)
@@ -866,9 +863,8 @@ class EditSchemeDetailsModal(discord.ui.Modal, title="Edit Scheme Details"):
 class EditSchemeCardView(discord.ui.View):
     """First step: pick which part of the card to change."""
 
-    def __init__(self, user_id: int, abbr: str, side: str, keep_date: bool = False):
+    def __init__(self, user_id: int, abbr: str, side: str):
         super().__init__(timeout=300)
-        self.keep_date = keep_date
         self.user_id = user_id
         self.abbr = abbr
         self.side = side
@@ -889,9 +885,9 @@ class EditSchemeCardView(discord.ui.View):
             await interaction.response.edit_message(content="That scheme card no longer exists.", view=None)
             return
         if key == "details":
-            await interaction.response.send_modal(EditSchemeDetailsModal(self.abbr, self.side, section, self.keep_date))
+            await interaction.response.send_modal(EditSchemeDetailsModal(self.abbr, self.side, section))
             return
-        view = EditSchemeChoiceView(self.user_id, self.abbr, self.side, key, label, choices, section.get(key), self.keep_date)
+        view = EditSchemeChoiceView(self.user_id, self.abbr, self.side, key, label, choices, section.get(key))
         await interaction.response.edit_message(content=f"Pick the new **{label.lower()}**:", view=view)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
@@ -931,14 +927,13 @@ def _load_installs(side: str) -> dict:
     return load_defense_installs()
 
 
-def _apply_install_edit(abbr: str, side: str, key: str, value: list, keep_date: bool = False) -> bool:
+def _apply_install_edit(abbr: str, side: str, key: str, value: list) -> bool:
     installs = _load_installs(side)
     install = installs.get(abbr)
     if not install:
         return False
     install[key] = value
-    if not keep_date:
-        install["last_updated"] = datetime.now(timezone.utc).strftime("%B %d, %Y")
+    install["last_updated"] = datetime.now(timezone.utc).strftime("%B %d, %Y")
     installs[abbr] = install
     if side == "offense":
         from cogs.install_offense import save_offense_installs
@@ -961,12 +956,11 @@ def _numbered(items: list) -> str:
 class EditInstallPickView(discord.ui.View):
     """Dropdown step for the concept/coverage/pressure sections."""
 
-    def __init__(self, user_id: int, abbr: str, side: str, spec: tuple, current: list, keep_date: bool):
+    def __init__(self, user_id: int, abbr: str, side: str, spec: tuple, current: list):
         super().__init__(timeout=300)
         self.user_id = user_id
         self.abbr = abbr
         self.side = side
-        self.keep_date = keep_date
         self.label, self.key, _, options, lo, hi = spec
         current_set = set(current or [])
         self.select = discord.ui.Select(
@@ -985,7 +979,7 @@ class EditInstallPickView(discord.ui.View):
         if not await _guard_edit_user(interaction, self.user_id):
             return
         values = list(self.select.values)
-        if not _apply_install_edit(self.abbr, self.side, self.key, values, self.keep_date):
+        if not _apply_install_edit(self.abbr, self.side, self.key, values):
             await interaction.response.edit_message(content="That install no longer exists.", view=None)
             return
         team_name = load_teams().get(self.abbr, {}).get("name", self.abbr)
@@ -1002,12 +996,11 @@ class EditInstallPickView(discord.ui.View):
 class EditInstallTextModal(discord.ui.Modal):
     """Formations / sub packages: one entry per line, pre-filled."""
 
-    def __init__(self, abbr: str, side: str, spec: tuple, current: list, keep_date: bool):
+    def __init__(self, abbr: str, side: str, spec: tuple, current: list):
         self.label_name, self.key, _, _, self.lo, self.hi = spec
         super().__init__(title=f"Edit {self.label_name}"[:45])
         self.abbr = abbr
         self.side = side
-        self.keep_date = keep_date
         self.text = discord.ui.TextInput(
             label=f"{self.label_name} (one per line, {self.lo}-{self.hi})"[:45],
             style=discord.TextStyle.paragraph,
@@ -1034,7 +1027,7 @@ class EditInstallTextModal(discord.ui.Modal):
                 ephemeral=True,
             )
             return
-        if not _apply_install_edit(self.abbr, self.side, self.key, items, self.keep_date):
+        if not _apply_install_edit(self.abbr, self.side, self.key, items):
             await interaction.response.send_message("That install no longer exists.", ephemeral=True)
             return
         team_name = load_teams().get(self.abbr, {}).get("name", self.abbr)
@@ -1051,12 +1044,11 @@ class EditInstallTextModal(discord.ui.Modal):
 class EditInstallView(discord.ui.View):
     """First step: pick which section of the install to change."""
 
-    def __init__(self, user_id: int, abbr: str, side: str, keep_date: bool):
+    def __init__(self, user_id: int, abbr: str, side: str):
         super().__init__(timeout=300)
         self.user_id = user_id
         self.abbr = abbr
         self.side = side
-        self.keep_date = keep_date
         self.sections = {spec[1]: spec for spec in _install_sections(side)}
         self.select = discord.ui.Select(
             placeholder="What do you want to change?",
@@ -1076,10 +1068,10 @@ class EditInstallView(discord.ui.View):
         current = install.get(spec[1]) or []
         if spec[2] == "text":
             await interaction.response.send_modal(
-                EditInstallTextModal(self.abbr, self.side, spec, current, self.keep_date)
+                EditInstallTextModal(self.abbr, self.side, spec, current)
             )
             return
-        view = EditInstallPickView(self.user_id, self.abbr, self.side, spec, current, self.keep_date)
+        view = EditInstallPickView(self.user_id, self.abbr, self.side, spec, current)
         await interaction.response.edit_message(content=f"Pick the new **{spec[0].lower()}**:", view=view)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
@@ -1262,12 +1254,12 @@ class SchemeCards(commands.Cog):
         await interaction.response.send_modal(DefenseDetailsModal(cog=self, abbr=abbr))
 
     @app_commands.command(name="edit_scheme_card", description="Change part of an existing scheme card without redoing it")
-    @app_commands.describe(side="Offense or defense", team="Team to edit (admin only, leave blank for your own)", keep_date="True to leave the Last updated date unchanged")
+    @app_commands.describe(side="Offense or defense", team="Team to edit (admin only, leave blank for your own)")
     @app_commands.choices(side=[
         app_commands.Choice(name="Offense", value="offense"),
         app_commands.Choice(name="Defense", value="defense"),
     ])
-    async def edit_scheme_card(self, interaction: discord.Interaction, side: app_commands.Choice[str], team: str = None, keep_date: bool = False):
+    async def edit_scheme_card(self, interaction: discord.Interaction, side: app_commands.Choice[str], team: str = None):
         if team:
             if not is_admin(interaction):
                 await send_ephemeral(interaction, "Only admins can edit another team's scheme card.")
@@ -1288,7 +1280,7 @@ class SchemeCards(commands.Cog):
             )
             return
 
-        view = EditSchemeCardView(interaction.user.id, abbr, side.value, keep_date)
+        view = EditSchemeCardView(interaction.user.id, abbr, side.value)
         await interaction.response.send_message(
             f"Editing **{self.teams[abbr]['name']}**'s {side.value} card.", view=view, ephemeral=True,
         )
@@ -1301,13 +1293,12 @@ class SchemeCards(commands.Cog):
     @app_commands.describe(
         side="Offense or defense install",
         team="Team to edit (admin only, leave blank for your own)",
-        keep_date="True to leave the Last updated date unchanged",
     )
     @app_commands.choices(side=[
         app_commands.Choice(name="Offense", value="offense"),
         app_commands.Choice(name="Defense", value="defense"),
     ])
-    async def edit_install(self, interaction: discord.Interaction, side: app_commands.Choice[str], team: str = None, keep_date: bool = False):
+    async def edit_install(self, interaction: discord.Interaction, side: app_commands.Choice[str], team: str = None):
         if team:
             if not is_admin(interaction):
                 await send_ephemeral(interaction, "Only admins can edit another team's install.")
@@ -1327,7 +1318,7 @@ class SchemeCards(commands.Cog):
             )
             return
 
-        view = EditInstallView(interaction.user.id, abbr, side.value, keep_date)
+        view = EditInstallView(interaction.user.id, abbr, side.value)
         await interaction.response.send_message(
             f"Editing **{self.teams[abbr]['name']}**'s {side.value} install.", view=view, ephemeral=True,
         )
