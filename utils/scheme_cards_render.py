@@ -1,5 +1,5 @@
 """Builds a composite "Scheme Cards" table image — team logo, name, offense
-scheme, and defense scheme per row — for the scheme cards master channel.
+scheme, offense playbook, defense scheme, and defense playbook per row — for the scheme cards master channel.
 
 Mirrors the fetch/composite/attach + supersampled-render pattern established
 in utils/top25_render.py: one discord.File per conference, attached via
@@ -10,7 +10,7 @@ stays self-contained, matching the existing convention where each render
 module (matchup_image.py, top25_render.py) owns its own font-loading logic
 rather than sharing a common helper.
 
-COLUMN SIZING: each column (team, coach, offense, defense) is measured
+COLUMN SIZING: each column (team, coach, offense, offense playbook, defense, defense playbook) is measured
 against its own widest actual value before the canvas is created, so no
 column ever truncates real data with an ellipsis — the image widens instead.
 A generous MAX_*_COL_WIDTH ceiling still applies per column purely as a
@@ -20,6 +20,7 @@ not as normal behavior.
 
 import asyncio
 import io
+import math
 
 import aiohttp
 import discord
@@ -130,7 +131,9 @@ def _col_width(draw, texts: list, font, header_label: str, header_font, min_widt
     """Measures the widest actual value in a column (plus its header label)
     and returns a width that fits all of it, clamped to [min_width, max_width]."""
     widest = max([draw.textlength(t, font=font) for t in texts] + [draw.textlength(header_label, font=header_font)])
-    return int(max(min_width, min(widest, max_width)))
+    # ceil, not int(): flooring a fractional width made the widest value exceed
+    # its own column by a fraction of a pixel and get an ellipsis.
+    return math.ceil(max(min_width, min(widest, max_width)))
 
 
 async def _fetch_logo(session: aiohttp.ClientSession, url: str) -> Image.Image | None:
@@ -154,22 +157,22 @@ def _resize_to_square(img: Image.Image, size: int) -> Image.Image:
     return square
 
 
-def _draw_header(draw, font, card_width: int, team_x: int, coach_x: int, offense_x: int, defense_x: int) -> None:
-    """TEAM / COACH / OFFENSE / DEFENSE column labels above the rows."""
+def _draw_header(draw, font, card_width: int, team_x: int, columns: list) -> None:
+    """TEAM plus one label per data column (x position, label) above the rows."""
     draw.rectangle((0, 0, card_width, HEADER_HEIGHT), fill=HEADER_BG_COLOR[:3])
     label_y = (HEADER_HEIGHT - HEADER_FONT_SIZE) // 2
 
     draw.text((team_x, label_y), "TEAM", font=font, fill=HEADER_TEXT_COLOR)
-    draw.text((coach_x, label_y), "COACH", font=font, fill=HEADER_TEXT_COLOR)
-    draw.text((offense_x, label_y), "OFFENSE", font=font, fill=HEADER_TEXT_COLOR)
-    draw.text((defense_x, label_y), "DEFENSE", font=font, fill=HEADER_TEXT_COLOR)
+    for x, label in columns:
+        draw.text((x, label_y), label, font=font, fill=HEADER_TEXT_COLOR)
 
     draw.line((0, HEADER_HEIGHT, card_width, HEADER_HEIGHT), fill=DIVIDER_COLOR, width=1 * SCALE)
 
 
 async def build_scheme_cards_file(rows: list[dict]) -> discord.File | None:
     """rows: list of dicts with keys team_name (str), coach_name (str),
-    offense_scheme (str), defense_scheme (str), and logo_url (str or None).
+    offense_scheme, offense_playbook, defense_scheme, defense_playbook (all
+    str or None), and logo_url (str or None).
     Returns a discord.File ready to attach, or None if rows is empty."""
     if not rows:
         return None
@@ -187,8 +190,14 @@ async def build_scheme_cards_file(rows: list[dict]) -> discord.File | None:
 
     team_texts = [row["team_name"] for row in rows]
     coach_texts = [row.get("coach_name") or "Unknown" for row in rows]
-    offense_texts = [row.get("offense_scheme") or "Not set" for row in rows]
-    defense_texts = [row.get("defense_scheme") or "Not set" for row in rows]
+    # (header label, texts, min width, max width, font) for every column after TEAM
+    column_specs = [
+        ("COACH", coach_texts, MIN_COACH_COL_WIDTH, MAX_COACH_COL_WIDTH),
+        ("OFFENSE", [row.get("offense_scheme") or "Not set" for row in rows], MIN_OFFENSE_COL_WIDTH, MAX_OFFENSE_COL_WIDTH),
+        ("OFFENSE PLAYBOOK", [row.get("offense_playbook") or "Not set" for row in rows], MIN_OFFENSE_COL_WIDTH, MAX_OFFENSE_COL_WIDTH),
+        ("DEFENSE", [row.get("defense_scheme") or "Not set" for row in rows], MIN_DEFENSE_COL_WIDTH, MAX_DEFENSE_COL_WIDTH),
+        ("DEFENSE PLAYBOOK", [row.get("defense_playbook") or "Not set" for row in rows], MIN_DEFENSE_COL_WIDTH, MAX_DEFENSE_COL_WIDTH),
+    ]
 
     # Measuring text width doesn't need the final canvas -- a throwaway 1x1
     # image gives us a draw context to call textlength() against before we
@@ -196,21 +205,21 @@ async def build_scheme_cards_file(rows: list[dict]) -> discord.File | None:
     measure_draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
 
     team_col_width = _col_width(measure_draw, team_texts, team_font, "TEAM", header_font, MIN_TEAM_COL_WIDTH, MAX_TEAM_COL_WIDTH)
-    coach_col_width = _col_width(measure_draw, coach_texts, scheme_font, "COACH", header_font, MIN_COACH_COL_WIDTH, MAX_COACH_COL_WIDTH)
-    offense_col_width = _col_width(measure_draw, offense_texts, scheme_font, "OFFENSE", header_font, MIN_OFFENSE_COL_WIDTH, MAX_OFFENSE_COL_WIDTH)
-    defense_col_width = _col_width(measure_draw, defense_texts, scheme_font, "DEFENSE", header_font, MIN_DEFENSE_COL_WIDTH, MAX_DEFENSE_COL_WIDTH)
-
     team_col_x = PADDING_X + LOGO_SIZE + LOGO_TO_TEAM_GAP
-    coach_col_x = team_col_x + team_col_width + GAP
-    offense_col_x = coach_col_x + coach_col_width + GAP
-    defense_col_x = offense_col_x + offense_col_width + GAP
-    card_width = defense_col_x + defense_col_width + PADDING_X
+
+    columns = []  # (x, width, label, texts)
+    next_x = team_col_x + team_col_width + GAP
+    for label, texts, min_w, max_w in column_specs:
+        width = _col_width(measure_draw, texts, scheme_font, label, header_font, min_w, max_w)
+        columns.append((next_x, width, label, texts))
+        next_x += width + GAP
+    card_width = next_x - GAP + PADDING_X
 
     canvas_height = HEADER_HEIGHT + TOP_PADDING + ROW_HEIGHT * len(rows) + BOTTOM_PADDING
     canvas = Image.new("RGB", (card_width, canvas_height), CANVAS_BG_COLOR[:3])
     draw = ImageDraw.Draw(canvas)
 
-    _draw_header(draw, header_font, card_width, team_col_x, coach_col_x, offense_col_x, defense_col_x)
+    _draw_header(draw, header_font, card_width, team_col_x, [(x, label) for x, _, label, _ in columns])
 
     y = HEADER_HEIGHT + TOP_PADDING
     for i, row in enumerate(rows):
@@ -222,14 +231,9 @@ async def build_scheme_cards_file(rows: list[dict]) -> discord.File | None:
         team_text = _fit_text(draw, team_texts[i], team_font, team_col_width)
         draw.text((team_col_x, y + (ROW_HEIGHT - TEAM_FONT_SIZE) // 2), team_text, font=team_font, fill=(255, 255, 255, 255))
 
-        coach_text = _fit_text(draw, coach_texts[i], scheme_font, coach_col_width)
-        draw.text((coach_col_x, y + (ROW_HEIGHT - SCHEME_FONT_SIZE) // 2), coach_text, font=scheme_font, fill=(200, 202, 205, 255))
-
-        offense_text = _fit_text(draw, offense_texts[i], scheme_font, offense_col_width)
-        draw.text((offense_col_x, y + (ROW_HEIGHT - SCHEME_FONT_SIZE) // 2), offense_text, font=scheme_font, fill=(200, 202, 205, 255))
-
-        defense_text = _fit_text(draw, defense_texts[i], scheme_font, defense_col_width)
-        draw.text((defense_col_x, y + (ROW_HEIGHT - SCHEME_FONT_SIZE) // 2), defense_text, font=scheme_font, fill=(200, 202, 205, 255))
+        for x, width, _, texts in columns:
+            cell = _fit_text(draw, texts[i], scheme_font, width)
+            draw.text((x, y + (ROW_HEIGHT - SCHEME_FONT_SIZE) // 2), cell, font=scheme_font, fill=(200, 202, 205, 255))
 
         y += ROW_HEIGHT
         if i < len(rows) - 1:
