@@ -38,11 +38,6 @@ OFFENSE_SCHEME_OPTIONS = [(s, s) for s in [
 ]]
 OFFENSE_TEMPO_OPTIONS = [(t, t) for t in ["Hurry Up / No Huddle", "Controlled / Deliberate", "Mixed / Situational"]]
 RUN_PASS_OPTIONS = [(r, r) for r in ["Run Heavy (60%+ run)", "Balanced", "Pass Heavy (60%+ pass)"]]
-PLAYBOOK_TYPE_OPTIONS = [
-    ("Stock", "Stock"),
-    ("Custom (<5 Formation Difference)", "Custom"),
-    ("Full Custom (>=5 Formation Difference)", "Full Custom"),
-]
 PERSONNEL_GROUPINGS = [(g, g) for g in [
     "11 — 1 RB 1 TE",
     "12 — 1 RB 2 TE",
@@ -244,7 +239,7 @@ COVERAGE_TYPE_OPTIONS = [
 
 
 OFFENSE_STEP_NAMES = [
-    "Scheme", "Tempo", "Run/Pass Tendency", "Playbook Type", "Base Playbook", "Personnel Groupings",
+    "Scheme", "Tempo", "Run/Pass Tendency", "Base Playbook", "Personnel Groupings",
 ]
 DEFENSE_STEP_NAMES = ["Scheme", "Coverage Shell", "Coverage Type", "Base Playbook"]
 
@@ -292,7 +287,7 @@ def build_scheme_card_embed(team_info: dict, card: dict) -> discord.Embed:
         embed.description = header_line
 
         lines = [f"**Scheme:** {_code(offense.get('scheme', 'Not set'))}  \u2022  **Coaching Tree:** {_code(offense.get('coaching_tree', 'Not set'))}"]
-        lines.append(f"**Playbook Type:** {_code(offense.get('playbook_type', 'Not set'))}  \u2022  **Base Playbook:** {_code(offense.get('base_playbook', 'Not set'))}")
+        lines.append(f"**Base Playbook:** {_code(offense.get('base_playbook', 'Not set'))}")
         lines.append(f"**Personnel:** {_code(offense.get('personnel', 'Not set'))}")
         lines.append(f"**Tendency:** {_code(offense.get('run_pass', 'Not set'))}")
         lines.append(f"**Tempo:** {_code(offense.get('tempo', 'Not set'))}")
@@ -583,7 +578,6 @@ OffenseWizardSteps = [
     ("scheme", OFFENSE_SCHEME_OPTIONS),
     ("tempo", OFFENSE_TEMPO_OPTIONS),
     ("run_pass", RUN_PASS_OPTIONS),
-    ("playbook_type", PLAYBOOK_TYPE_OPTIONS),
 ]
 DefenseWizardSteps = [
     ("scheme", DEFENSE_SCHEME_OPTIONS),
@@ -732,7 +726,7 @@ class PersistentPersonnelStepView(discord.ui.View):
     @staticmethod
     def content_for() -> str:
         return (
-            f"**(Part 2 of 2) Step 6/6 — Select your primary personnel groupings** "
+            f"**(Part 2 of 2) Step 5/5 — Select your primary personnel groupings** "
             f"(up to {PERSONNEL_MAX_SELECT}, then confirm):"
         )
 
@@ -780,7 +774,7 @@ class PersistentPersonnelStepView(discord.ui.View):
         await _on_scheme_view_error(interaction, "PersistentPersonnelStepView", error, "/set_offense_scheme")
 
 
-# ---------- Base playbook: two-level dropdown (offense, between Playbook Type and Personnel) ----------
+# ---------- Base playbook: two-level dropdown (offense, between Run/Pass and Personnel) ----------
 
 class PersistentBasePlaybookStepView(discord.ui.View):
     """Search for the playbook by name, then pick it from the matches. Used by
@@ -1085,7 +1079,6 @@ EDIT_FIELDS = {
         ("Scheme", "scheme", OFFENSE_SCHEME_OPTIONS),
         ("Tempo", "tempo", OFFENSE_TEMPO_OPTIONS),
         ("Run/Pass Tendency", "run_pass", RUN_PASS_OPTIONS),
-        ("Playbook Type", "playbook_type", PLAYBOOK_TYPE_OPTIONS),
         ("Personnel Groupings", "personnel", PERSONNEL_GROUPINGS),
         ("Base Playbook", "base_playbook", None),
         ("Coaching Tree / Summary / Stream Link", "details", None),
