@@ -87,7 +87,61 @@ BASE_PLAYBOOK_TEAMS = [
 
 BASE_PLAYBOOK_ALL = BASE_PLAYBOOK_ALTERNATES + BASE_PLAYBOOK_TEAMS
 
+# CFB 27 defensive playbooks (named for the front and coverage family).
+DEFENSE_PLAYBOOK_ALL = [
+    "3-2-6", "3-3-5", "3-3-5 Man", "3-3-5 Man Pressure", "3-3-5 Shell", "3-3-5 Three High",
+    "3-3-5 Tite", "3-3-5 Zone", "3-3-5 Zone Pressure", "3-4", "3-4 Man", "3-4 Man Pressure",
+    "3-4 Multiple", "3-4 Shell", "3-4 Zone", "3-4 Zone Pressure", "4-2-5", "4-2-5 Man",
+    "4-2-5 Man Pressure", "4-2-5 Shell", "4-2-5 Zone", "4-2-5 Zone Pressure", "4-3", "4-3 Man",
+    "4-3 Man Pressure", "4-3 Multiple", "4-3 Press Quarters", "4-3 Shell", "4-3 Zone",
+    "4-3 Zone Pressure", "Multiple",
+]
+
 # Extra words the search also matches, for playbooks people call by another name.
+def _build_defense_playbook_groups() -> list:
+    """Defense playbooks grouped by base front, for the two-dropdown picker."""
+    fronts = [("3-3-5 / 3-2-6", ("3-3-5", "3-2-6")), ("3-4", ("3-4",)), ("4-2-5", ("4-2-5",)),
+              ("4-3", ("4-3",)), ("Multiple", ("Multiple",))]
+    groups = []
+    for label, prefixes in fronts:
+        names = [n for n in DEFENSE_PLAYBOOK_ALL if n.startswith(prefixes)]
+        groups.append((label, names))
+    return groups
+
+
+DEFENSE_PLAYBOOK_GROUPS = _build_defense_playbook_groups()
+
+
+def _defense_playbook_group_for(value) -> int:
+    for i, (_, names) in enumerate(DEFENSE_PLAYBOOK_GROUPS):
+        if value in names:
+            return i
+    return 0
+
+
+def _defense_playbook_selects(group_index, current, group_id=None, pick_id=None):
+    """(front_select, playbook_select) for the defense base playbook picker."""
+    group_index = max(0, min(int(group_index or 0), len(DEFENSE_PLAYBOOK_GROUPS) - 1))
+    id_kwargs = lambda cid: {"custom_id": cid} if cid else {}
+    group_select = discord.ui.Select(
+        **id_kwargs(group_id),
+        placeholder="1) Pick the front...",
+        options=[
+            discord.SelectOption(label=label, value=str(i), default=i == group_index)
+            for i, (label, _) in enumerate(DEFENSE_PLAYBOOK_GROUPS)
+        ],
+    )
+    pick_select = discord.ui.Select(
+        **id_kwargs(pick_id),
+        placeholder="2) Pick the base playbook...",
+        options=[
+            discord.SelectOption(label=name, value=name, default=name == current)
+            for name in DEFENSE_PLAYBOOK_GROUPS[group_index][1]
+        ],
+    )
+    return group_select, pick_select
+
+
 BASE_PLAYBOOK_ALIASES = {
     "Florida Int'l": "florida international fiu",
     "Southern Miss": "southern mississippi",
@@ -116,13 +170,13 @@ def _norm_search(text: str) -> str:
     return re.sub(r"[^a-z0-9 ]", "", str(text).lower().replace("&", " and ")).strip()
 
 
-def _search_base_playbooks(query: str) -> list:
+def _search_base_playbooks(query: str, side: str = "offense") -> list:
     """Playbooks whose name (or alias) contains every word of the query."""
     tokens = _norm_search(query).split()
     if not tokens:
         return []
     results = []
-    for name in BASE_PLAYBOOK_ALL:
+    for name in (BASE_PLAYBOOK_ALL if side == "offense" else DEFENSE_PLAYBOOK_ALL):
         hay = _norm_search(f"{name} {BASE_PLAYBOOK_ALIASES.get(name, '')}")
         if all(t in hay for t in tokens):
             results.append(name)
@@ -143,7 +197,7 @@ def _base_playbook_result_select(matches: list, current, custom_id=None):
 
 def _search_result_text(query, matches: list) -> str:
     if not query:
-        return "Press **Search**, then type part of the school or playbook name (for example `ore` or `air raid`)."
+        return "Press **Search**, then type part of the playbook name (for example `ore`, `air raid` or `4-3 zone`)."
     if not matches:
         return f"No playbooks match `{query}`. Press **Search** to try again."
     extra = ""
@@ -154,19 +208,20 @@ def _search_result_text(query, matches: list) -> str:
 
 class BasePlaybookSearchModal(discord.ui.Modal, title="Search Base Playbooks"):
     query = discord.ui.TextInput(
-        label="Part of the school or playbook name", placeholder="e.g. ore, air raid, texas",
+        label="Part of the playbook name", placeholder="e.g. ore, air raid, 4-3, zone",
         required=True, max_length=40,
     )
 
-    def __init__(self, on_search):
+    def __init__(self, on_search, resume_cmd: str = "/set_offense_scheme"):
         super().__init__()
         self.on_search = on_search
+        self.resume_cmd = resume_cmd
 
     async def on_submit(self, interaction: discord.Interaction):
         await self.on_search(interaction, str(self.query).strip())
 
     async def on_error(self, interaction: discord.Interaction, error: Exception):
-        await _on_scheme_view_error(interaction, "BasePlaybookSearchModal", error, "/set_offense_scheme")
+        await _on_scheme_view_error(interaction, "BasePlaybookSearchModal", error, self.resume_cmd)
 
 
 from cogs.install_offense import (
@@ -178,8 +233,7 @@ from cogs.install_offense import (
 )
 
 DEFENSE_SCHEME_OPTIONS = [(s, s) for s in [
-    "4-3", "4-3 Multiple", "3-4", "3-4 Multiple", "Multiple",
-    "3-3-5", "3-3-5 Tite", "4-2-5", "3-2-6",
+    "4-3", "3-4", "3-3-5", "4-2-5", "3-2-6", "Multiple",
 ]]
 COVERAGE_SHELL_OPTIONS = [(s, s) for s in ["Single High Safety", "Two High Safety", "Hybrid Safety Shell"]]
 COVERAGE_TYPE_OPTIONS = [
@@ -192,7 +246,7 @@ COVERAGE_TYPE_OPTIONS = [
 OFFENSE_STEP_NAMES = [
     "Scheme", "Tempo", "Run/Pass Tendency", "Playbook Type", "Base Playbook", "Personnel Groupings",
 ]
-DEFENSE_STEP_NAMES = ["Scheme", "Coverage Shell", "Coverage Type"]
+DEFENSE_STEP_NAMES = ["Scheme", "Coverage Shell", "Coverage Type", "Base Playbook"]
 
 
 EMBED_FIELD_LIMIT = 1024
@@ -249,6 +303,8 @@ def build_scheme_card_embed(team_info: dict, card: dict) -> discord.Embed:
     if defense:
         lines = [f"**Scheme:** {_code(defense.get('scheme', 'Not set'))}  \u2022  **Identity:** {_code(defense.get('coverage_type', 'Not set'))}"]
         lines.append(f"**Coaching Tree:** {_code(defense.get('coaching_tree', 'Not set'))}  \u2022  **Shell:** {_code(defense.get('coverage_shell', 'Not set'))}")
+        if defense.get("base_playbook"):
+            lines.append(f"**Base Playbook:** {_code(defense['base_playbook'])}")
         embed.add_field(name="DEFENSE", value=_trunc_field("\n".join(lines)), inline=False)
         embed.add_field(name="Defense Summary", value=_trunc_field(defense.get("summary")), inline=False)
 
@@ -603,7 +659,8 @@ class PersistentSchemeChoiceStepView(discord.ui.View):
             view = PersistentBasePlaybookStepView(self.abbr)
             await interaction.response.edit_message(content=view.content_for(), view=view)
         else:
-            await _save_defense(interaction, self.abbr)
+            view = PersistentDefensePlaybookStepView(self.abbr)
+            await interaction.response.edit_message(content=view.content_for(), view=view)
 
     async def _on_back(self, interaction: discord.Interaction):
         if not await _guard_scheme_owner(interaction, self.abbr):
@@ -726,42 +783,47 @@ class PersistentPersonnelStepView(discord.ui.View):
 # ---------- Base playbook: two-level dropdown (offense, between Playbook Type and Personnel) ----------
 
 class PersistentBasePlaybookStepView(discord.ui.View):
-    """Search for the playbook by name, then pick it from the matches.
+    """Search for the playbook by name, then pick it from the matches. Used by
+    both wizards (offense: before personnel, defense: the final step).
     Persistent and disk-backed like the other wizard steps: the last search
     text lives in the draft, so the match list is rebuilt after a restart."""
 
-    def __init__(self, abbr: str):
+    def __init__(self, abbr: str, kind: str = "offense"):
         super().__init__(timeout=None)
         self.abbr = abbr
-        draft = load_scheme_card_drafts().get(_draft_key("offense", abbr)) or {}
+        self.kind = kind
+        prefix = "sc_bp" if kind == "offense" else "sc_dbp"
+        draft = load_scheme_card_drafts().get(_draft_key(kind, abbr)) or {}
         self.query = draft.get("bp_query") or ""
         self.current = (draft.get("data") or {}).get("base_playbook")
-        self.matches = _search_base_playbooks(self.query) if self.query else []
+        self.matches = _search_base_playbooks(self.query, kind) if self.query else []
 
         if self.matches:
-            self.pick = _base_playbook_result_select(self.matches, self.current, f"sc_bp_pick:{abbr}")
+            self.pick = _base_playbook_result_select(self.matches, self.current, f"{prefix}_pick:{abbr}")
             self.pick.callback = self._on_pick
             self.add_item(self.pick)
 
         search_btn = discord.ui.Button(
             label="Search again" if self.query else "Search playbooks",
-            style=discord.ButtonStyle.primary, custom_id=f"sc_bp_search:{abbr}",
+            style=discord.ButtonStyle.primary, custom_id=f"{prefix}_search:{abbr}",
         )
         search_btn.callback = self._on_search_click
         self.add_item(search_btn)
 
         back_btn = discord.ui.Button(
-            label="\u2190 Back", style=discord.ButtonStyle.secondary, custom_id=f"sc_bp_back:{abbr}",
+            label="\u2190 Back", style=discord.ButtonStyle.secondary, custom_id=f"{prefix}_back:{abbr}",
         )
         back_btn.callback = self._on_back
         self.add_item(back_btn)
 
-    @staticmethod
-    def base_content() -> str:
-        return build_step_prompt(OFFENSE_STEP_NAMES, len(OffenseWizardSteps), "Base Playbook")
+    @property
+    def resume_cmd(self) -> str:
+        return "/set_offense_scheme" if self.kind == "offense" else "/set_defense_scheme"
 
     def content_for(self) -> str:
-        text = self.base_content() + "\n" + _search_result_text(self.query, self.matches)
+        names = _step_names_for(self.kind)
+        text = build_step_prompt(names, len(_steps_for(self.kind)), "Base Playbook")
+        text += "\n" + _search_result_text(self.query, self.matches)
         if self.current:
             text += f"\nCurrent pick: `{self.current}`"
         return text
@@ -769,38 +831,43 @@ class PersistentBasePlaybookStepView(discord.ui.View):
     async def _on_search_click(self, interaction: discord.Interaction):
         if not await _guard_scheme_owner(interaction, self.abbr):
             return
-        await interaction.response.send_modal(BasePlaybookSearchModal(self._on_search))
+        await interaction.response.send_modal(BasePlaybookSearchModal(self._on_search, self.resume_cmd))
 
     async def _on_search(self, interaction: discord.Interaction, query: str):
-        key = _draft_key("offense", self.abbr)
+        key = _draft_key(self.kind, self.abbr)
         drafts = load_scheme_card_drafts()
-        draft = drafts.setdefault(key, {"kind": "offense", "data": {}, "step_index": len(OffenseWizardSteps)})
+        draft = drafts.setdefault(key, {"kind": self.kind, "data": {}, "step_index": len(_steps_for(self.kind))})
         draft["bp_query"] = query
         drafts[key] = draft
         save_scheme_card_drafts(drafts)
-        view = PersistentBasePlaybookStepView(self.abbr)
+        view = PersistentBasePlaybookStepView(self.abbr, self.kind)
         await interaction.response.edit_message(content=view.content_for(), view=view)
 
     async def _on_pick(self, interaction: discord.Interaction):
         if not await _guard_scheme_owner(interaction, self.abbr):
             return
         value = self.pick.values[0]
-        key = _draft_key("offense", self.abbr)
+        key = _draft_key(self.kind, self.abbr)
         drafts = load_scheme_card_drafts()
-        draft = drafts.setdefault(key, {"kind": "offense", "data": {}})
+        draft = drafts.setdefault(key, {"kind": self.kind, "data": {}})
         draft.setdefault("data", {})["base_playbook"] = value
         draft.pop("bp_query", None)
-        draft["step_index"] = len(OffenseWizardSteps) + 1
-        drafts[key] = draft
-        save_scheme_card_drafts(drafts)
-        view = PersistentPersonnelStepView(self.abbr)
-        await interaction.response.edit_message(content=view.content_for(), view=view)
+        if self.kind == "offense":
+            draft["step_index"] = len(OffenseWizardSteps) + 1
+            drafts[key] = draft
+            save_scheme_card_drafts(drafts)
+            view = PersistentPersonnelStepView(self.abbr)
+            await interaction.response.edit_message(content=view.content_for(), view=view)
+        else:
+            drafts[key] = draft
+            save_scheme_card_drafts(drafts)
+            await _save_defense(interaction, self.abbr)
 
     async def _on_back(self, interaction: discord.Interaction):
         if not await _guard_scheme_owner(interaction, self.abbr):
             return
-        prev_index = len(OffenseWizardSteps) - 1
-        key = _draft_key("offense", self.abbr)
+        prev_index = len(_steps_for(self.kind)) - 1
+        key = _draft_key(self.kind, self.abbr)
         drafts = load_scheme_card_drafts()
         draft = drafts.get(key)
         if draft is not None:
@@ -808,11 +875,88 @@ class PersistentBasePlaybookStepView(discord.ui.View):
             draft.pop("bp_query", None)
             drafts[key] = draft
             save_scheme_card_drafts(drafts)
-        view = PersistentSchemeChoiceStepView("offense", self.abbr, prev_index)
-        await interaction.response.edit_message(content=view.content_for("offense", prev_index), view=view)
+        view = PersistentSchemeChoiceStepView(self.kind, self.abbr, prev_index)
+        await interaction.response.edit_message(content=view.content_for(self.kind, prev_index), view=view)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
-        await _on_scheme_view_error(interaction, "PersistentBasePlaybookStepView", error, "/set_offense_scheme")
+        await _on_scheme_view_error(interaction, "PersistentBasePlaybookStepView", error, self.resume_cmd)
+
+
+class PersistentDefensePlaybookStepView(discord.ui.View):
+    """Defense final step: pick the front, then the playbook inside it.
+    Persistent and disk-backed like the other wizard steps; picking the
+    playbook saves the card."""
+
+    def __init__(self, abbr: str, group_index: int = None):
+        super().__init__(timeout=None)
+        self.abbr = abbr
+        draft = load_scheme_card_drafts().get(_draft_key("defense", abbr)) or {}
+        current = (draft.get("data") or {}).get("base_playbook")
+        if group_index is None:
+            group_index = draft.get("bp_group")
+        if group_index is None:
+            group_index = _defense_playbook_group_for(current)
+
+        self.group_select, self.pick = _defense_playbook_selects(
+            group_index, current, f"sc_dbp_group:{abbr}", f"sc_dbp_pick:{abbr}",
+        )
+        self.group_select.callback = self._on_group
+        self.pick.callback = self._on_pick
+        self.add_item(self.group_select)
+        self.add_item(self.pick)
+
+        back_btn = discord.ui.Button(
+            label="\u2190 Back", style=discord.ButtonStyle.secondary, custom_id=f"sc_dbp_back:{abbr}",
+        )
+        back_btn.callback = self._on_back
+        self.add_item(back_btn)
+
+    @staticmethod
+    def content_for() -> str:
+        return build_step_prompt(DEFENSE_STEP_NAMES, len(DefenseWizardSteps), "Base Playbook") + "\nPick the front first, then the playbook."
+
+    async def _on_group(self, interaction: discord.Interaction):
+        if not await _guard_scheme_owner(interaction, self.abbr):
+            return
+        idx = int(self.group_select.values[0])
+        key = _draft_key("defense", self.abbr)
+        drafts = load_scheme_card_drafts()
+        draft = drafts.setdefault(key, {"kind": "defense", "data": {}, "step_index": len(DefenseWizardSteps)})
+        draft["bp_group"] = idx
+        drafts[key] = draft
+        save_scheme_card_drafts(drafts)
+        view = PersistentDefensePlaybookStepView(self.abbr, idx)
+        await interaction.response.edit_message(content=view.content_for(), view=view)
+
+    async def _on_pick(self, interaction: discord.Interaction):
+        if not await _guard_scheme_owner(interaction, self.abbr):
+            return
+        key = _draft_key("defense", self.abbr)
+        drafts = load_scheme_card_drafts()
+        draft = drafts.setdefault(key, {"kind": "defense", "data": {}})
+        draft.setdefault("data", {})["base_playbook"] = self.pick.values[0]
+        draft.pop("bp_group", None)
+        drafts[key] = draft
+        save_scheme_card_drafts(drafts)
+        await _save_defense(interaction, self.abbr)
+
+    async def _on_back(self, interaction: discord.Interaction):
+        if not await _guard_scheme_owner(interaction, self.abbr):
+            return
+        prev_index = len(DefenseWizardSteps) - 1
+        key = _draft_key("defense", self.abbr)
+        drafts = load_scheme_card_drafts()
+        draft = drafts.get(key)
+        if draft is not None:
+            draft["step_index"] = prev_index
+            draft.pop("bp_group", None)
+            drafts[key] = draft
+            save_scheme_card_drafts(drafts)
+        view = PersistentSchemeChoiceStepView("defense", self.abbr, prev_index)
+        await interaction.response.edit_message(content=view.content_for("defense", prev_index), view=view)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
+        await _on_scheme_view_error(interaction, "PersistentDefensePlaybookStepView", error, "/set_defense_scheme")
 
 
 async def _save_offense(interaction: discord.Interaction, abbr: str, draft: dict):
@@ -950,6 +1094,7 @@ EDIT_FIELDS = {
         ("Scheme", "scheme", DEFENSE_SCHEME_OPTIONS),
         ("Coverage Shell", "coverage_shell", COVERAGE_SHELL_OPTIONS),
         ("Coverage Type", "coverage_type", COVERAGE_TYPE_OPTIONS),
+        ("Base Playbook", "base_playbook", None),
         ("Coaching Tree / Summary", "details", None),
     ],
 }
@@ -1067,13 +1212,25 @@ class EditSchemeDetailsModal(discord.ui.Modal, title="Edit Scheme Details"):
 class EditBasePlaybookView(discord.ui.View):
     """Search-then-pick base playbook editor for /edit_scheme_card."""
 
-    def __init__(self, user_id: int, abbr: str, current, query: str = ""):
+    def __init__(self, user_id: int, abbr: str, current, query: str = "", side: str = "offense", group_index: int = None):
         super().__init__(timeout=300)
         self.user_id = user_id
         self.abbr = abbr
         self.current = current
         self.query = query
-        self.matches = _search_base_playbooks(query) if query else []
+        self.side = side
+        self.matches = _search_base_playbooks(query, side) if query and side == "offense" else []
+
+        if side == "defense":
+            # Defense playbooks are picked front first, then playbook (no search).
+            if group_index is None:
+                group_index = _defense_playbook_group_for(current)
+            self.group_select, self.pick = _defense_playbook_selects(group_index, current)
+            self.group_select.callback = self._on_group
+            self.pick.callback = self._on_pick
+            self.add_item(self.group_select)
+            self.add_item(self.pick)
+            return
 
         if self.matches:
             self.pick = _base_playbook_result_select(self.matches, current)
@@ -1086,7 +1243,20 @@ class EditBasePlaybookView(discord.ui.View):
         search_btn.callback = self._on_search_click
         self.add_item(search_btn)
 
+    async def _on_group(self, interaction: discord.Interaction):
+        if not await _guard_edit_user(interaction, self.user_id):
+            return
+        view = EditBasePlaybookView(
+            self.user_id, self.abbr, self.current, side="defense", group_index=int(self.group_select.values[0]),
+        )
+        await interaction.response.edit_message(content=view.content_for(), view=view)
+
     def content_for(self) -> str:
+        if self.side == "defense":
+            text = "Pick the new **base playbook**: front first, then the playbook."
+            if self.current:
+                text += f"\nCurrent: `{self.current}`"
+            return text
         text = "Pick the new **base playbook**.\n" + _search_result_text(self.query, self.matches)
         if self.current:
             text += f"\nCurrent: `{self.current}`"
@@ -1095,22 +1265,22 @@ class EditBasePlaybookView(discord.ui.View):
     async def _on_search_click(self, interaction: discord.Interaction):
         if not await _guard_edit_user(interaction, self.user_id):
             return
-        await interaction.response.send_modal(BasePlaybookSearchModal(self._on_search))
+        await interaction.response.send_modal(BasePlaybookSearchModal(self._on_search, "/edit_scheme_card"))
 
     async def _on_search(self, interaction: discord.Interaction, query: str):
-        view = EditBasePlaybookView(self.user_id, self.abbr, self.current, query)
+        view = EditBasePlaybookView(self.user_id, self.abbr, self.current, query, self.side)
         await interaction.response.edit_message(content=view.content_for(), view=view)
 
     async def _on_pick(self, interaction: discord.Interaction):
         if not await _guard_edit_user(interaction, self.user_id):
             return
         value = self.pick.values[0]
-        if not _apply_scheme_edit(self.abbr, "offense", {"base_playbook": value}):
+        if not _apply_scheme_edit(self.abbr, self.side, {"base_playbook": value}):
             await interaction.response.edit_message(content="That scheme card no longer exists.", view=None)
             return
         team_name = load_teams().get(self.abbr, {}).get("name", self.abbr)
         await interaction.response.edit_message(
-            content=f"\u2705 Updated **{team_name}**'s offense **base playbook** to `{value}`.", view=None,
+            content=f"\u2705 Updated **{team_name}**'s {self.side} **base playbook** to `{value}`.", view=None,
         )
         await _refresh_after_scheme_edit(interaction.client)
 
@@ -1146,7 +1316,7 @@ class EditSchemeCardView(discord.ui.View):
             await interaction.response.send_modal(EditSchemeDetailsModal(self.abbr, self.side, section))
             return
         if key == "base_playbook":
-            view = EditBasePlaybookView(self.user_id, self.abbr, section.get("base_playbook"))
+            view = EditBasePlaybookView(self.user_id, self.abbr, section.get("base_playbook"), side=self.side)
             await interaction.response.edit_message(content=view.content_for(), view=view)
             return
         view = EditSchemeChoiceView(self.user_id, self.abbr, self.side, key, label, choices, section.get(key))
@@ -1382,6 +1552,11 @@ class SchemeCards(commands.Cog):
             steps = _steps_for(kind)
             if step_index < len(steps):
                 self.bot.add_view(PersistentSchemeChoiceStepView(kind, abbr, step_index))
+            elif kind == "defense":
+                # Defense drafts that finished the choice steps sit at the base
+                # playbook step. (Older drafts never get this far, because the
+                # last choice step used to save straight away.)
+                self.bot.add_view(PersistentDefensePlaybookStepView(abbr))
             elif kind == "offense":
                 if step_index == len(steps):
                     self.bot.add_view(PersistentBasePlaybookStepView(abbr))
@@ -1439,7 +1614,9 @@ class SchemeCards(commands.Cog):
                     "team_name": t["name"],
                     "coach_name": cards[t["abbr"].upper()].get("submitted_by"),
                     "offense_scheme": cards[t["abbr"].upper()]["offense"].get("scheme"),
+                    "offense_playbook": cards[t["abbr"].upper()]["offense"].get("base_playbook"),
                     "defense_scheme": cards[t["abbr"].upper()]["defense"].get("scheme"),
+                    "defense_playbook": cards[t["abbr"].upper()]["defense"].get("base_playbook"),
                     "logo_url": t.get("logoDark") or t.get("logo"),
                 }
                 for t in ready
